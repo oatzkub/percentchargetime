@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Oxanium:wght@400;600;700;800;900&family=Sarabun:wght@300;400;500;600;700&display=swap');
+
+:root {
+  --navy-900: #060912;
+  --navy-800: #0a0f1e;
+  --navy-700: #0f1628;
+  --navy-600: #151e35;
+  --navy-500: #1c2745;
+  --cyan-neon: #00d4ff;
+  --green-neon: #00ff9d;
+}
+
+html,
+body {
+  background: var(--navy-900);
+  color: white;
+  font-family: 'Sarabun', sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+.font-oxanium {
+  font-family: 'Oxanium', monospace;
+}
+
+.font-sarabun {
+  font-family: 'Sarabun', sans-serif;
+}
+
+/* Smooth number input */
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: var(--navy-800);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--navy-500);
+  border-radius: 4px;
+}
+
+/* Background colors for Tailwind custom */
+.bg-navy-900 { background-color: var(--navy-900); }
+.bg-navy-800 { background-color: var(--navy-800); }
+.bg-navy-700 { background-color: var(--navy-700); }
+.bg-navy-600 { background-color: var(--navy-600); }
+.bg-navy-500 { background-color: var(--navy-500); }
