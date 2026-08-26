@@ -10,9 +10,10 @@ import {
   ReferenceLine,
   ResponsiveContainer,
 } from "recharts";
-import { chartData } from "@/lib/chargingData";
+import type { TracePoint } from "@/lib/chargingData";
 
 interface ChargingChartProps {
+  data: TracePoint[];
   currentPercent?: number;
 }
 
@@ -32,15 +33,15 @@ const CustomTooltip = ({ active, payload, label }: any) => {
   return null;
 };
 
-export default function ChargingChart({ currentPercent }: ChargingChartProps) {
+export default function ChargingChart({ data, currentPercent }: ChargingChartProps) {
   return (
     <div className="w-full">
       <p className="font-sarabun text-xs text-slate-400 mb-3 text-center">
-        กราฟความเร็วชาร์จ DC Fast Charging (kW)
+        เส้นพลังงานตามเงื่อนไขที่เลือก (แบตร้อนขึ้นระหว่างชาร์จ → กำลังลดลงเป็นขั้น)
       </p>
       <ResponsiveContainer width="100%" height={220}>
         <AreaChart
-          data={chartData}
+          data={data}
           margin={{ top: 8, right: 8, left: -10, bottom: 0 }}
         >
           <defs>
@@ -87,7 +88,7 @@ export default function ChargingChart({ currentPercent }: ChargingChartProps) {
             />
           )}
           <Area
-            type="monotone"
+            type="stepAfter"
             dataKey="kw"
             stroke="#00d4ff"
             strokeWidth={2}

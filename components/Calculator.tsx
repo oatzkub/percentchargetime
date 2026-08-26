@@ -1,17 +1,20 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
 import {
   calcTimeFromPercent,
   calcPercentFromTime,
   formatMinutes,
-  chargingSpeed,
+  speedAt,
+  buildChartTrace,
+  type ChargeScenario,
 } from "@/lib/chargingData";
 
 const ChargingChart = dynamic(() => import("./ChargingChart"), { ssr: false });
 
 type Tab = "percent-to-time" | "time-to-percent";
+type GeoStatus = "idle" | "loading" | "ok" | "error";
 
 function BatteryIcon({ percent }: { percent: number }) {
   const zones = [
@@ -62,15 +65,15 @@ function BatteryIcon({ percent }: { percent: number }) {
   );
 }
 
-function SpeedBadge({ percent }: { percent: number }) {
-  const kw = chargingSpeed[Math.floor(percent)] ?? 0;
+function SpeedBadge({ percent, scenario }: { percent: number; scenario: ChargeScenario }) {
+  const kw = speedAt(percent, scenario);
   return (
     <div className="flex items-center gap-1.5 bg-navy-700/60 border border-cyan-400/20 rounded-full px-3 py-1">
       <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
       <span className="font-oxanium text-cyan-300 text-xs font-semibold">
         {kw.toFixed(1)} kW
       </span>
-      <span className="font-sarabun text-slate-400 text-xs">ณ ตำแหน่งนี้</span>
+      <span className="font-sarabun text-slate-400 text-xs">ณ % นี้</span>
     </div>
   );
 }
@@ -87,6 +90,58 @@ export default function Calculator() {
   const [hours, setHours] = useState<string>("");
   const [minutes, setMinutes] = useState<string>("");
 
+  // Scenario
+  const [ambientC, setAmbientC] = useState<string>("33");
+  const [shared, setShared] = useState<boolean>(false);
+  const [geoStatus, setGeoStatus] = useState<GeoStatus>("idle");
+  const [geoMsg, setGeoMsg] = useState<string>("");
+
+  const numOr = (s: string, d: number) => {
+    const n = Number(s);
+    return s !== "" && !isNaN(n) ? n : d;
+  };
+
+  const scenario: ChargeScenario = useMemo(
+    () => ({ ambientC: numOr(ambientC, 33), shared }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ambientC, shared]
+  );
+
+  const fetchCurrentTemp = useCallback(() => {
+    if (!("geolocation" in navigator)) {
+      setGeoStatus("error");
+      setGeoMsg("เบราว์เซอร์ไม่รองรับ GPS");
+      return;
+    }
+    setGeoStatus("loading");
+    setGeoMsg("");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${latitude.toFixed(3)}&longitude=${longitude.toFixed(3)}&current=temperature_2m`
+        )
+          .then((r) => r.json())
+          .then((j) => {
+            if (j?.current?.temperature_2m != null) {
+              setAmbientC(String(Math.round(j.current.temperature_2m * 10) / 10));
+              setGeoStatus("ok");
+              setGeoMsg(`อัปเดตแล้ว (${j.current.temperature_2m}°C จากตำแหน่งของคุณ)`);
+            } else throw new Error("no data");
+          })
+          .catch(() => {
+            setGeoStatus("error");
+            setGeoMsg("ดึงอุณหภูมิไม่สำเร็จ ลองกรอกเอง");
+          });
+      },
+      () => {
+        setGeoStatus("error");
+        setGeoMsg("ไม่อนุญาตตำแหน่งที่ตั้ง กรอกอุณหภูมิเองได้");
+      },
+      { timeout: 8000 }
+    );
+  }, []);
+
   const result1 = useCallback(() => {
     const c = Number(currentPct);
     const t = Number(targetPct);
@@ -95,9 +150,16 @@ export default function Calculator() {
       isNaN(c) || isNaN(t) ||
       c < 0 || c > 100 || t < 0 || t > 100 || c >= t
     ) return null;
-    const mins = calcTimeFromPercent(c, t);
-    return { mins, formatted: formatMinutes(mins) };
-  }, [currentPct, targetPct]);
+    const est = calcTimeFromPercent(c, t, scenario);
+    return {
+      mins: est.minutes,
+      min: est.min,
+      max: est.max,
+      kwh: est.kwh,
+      formatted: formatMinutes(est.minutes),
+      range: `${formatMinutes(est.min)} – ${formatMinutes(est.max)}`,
+    };
+  }, [currentPct, targetPct, scenario]);
 
   const result2 = useCallback(() => {
     const s = Number(startPct);
@@ -105,12 +167,13 @@ export default function Calculator() {
     const m = Number(minutes || 0);
     const totalMins = h * 60 + m;
     if (startPct === "" || isNaN(s) || s < 0 || s >= 100 || totalMins <= 0) return null;
-    const endPct = calcPercentFromTime(s, totalMins);
+    const endPct = calcPercentFromTime(s, totalMins, scenario);
     return { endPct, added: endPct - s };
-  }, [startPct, hours, minutes]);
+  }, [startPct, hours, minutes, scenario]);
 
   const r1 = result1();
   const r2 = result2();
+  const chartData = useMemo(() => buildChartTrace(scenario), [scenario]);
   const chartPercent =
     tab === "percent-to-time"
       ? currentPct !== "" ? Number(currentPct) : undefined
@@ -131,7 +194,7 @@ export default function Calculator() {
           <div className="inline-flex items-center gap-2 bg-cyan-400/10 border border-cyan-400/25 rounded-full px-3 py-1 mb-4">
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
             <span className="font-sarabun text-cyan-300 text-xs tracking-widest uppercase">
-              DC Fast Charging
+              DC Fast Charging · 120kW+
             </span>
           </div>
           <h1 className="font-oxanium font-black text-2xl tracking-tight leading-tight">
@@ -148,13 +211,13 @@ export default function Calculator() {
             </span>
           </h1>
           <p className="font-sarabun text-slate-400 text-sm mt-2">
-            คำนวณเวลาชาร์จ 60.48 kWh
+            คำนวณจากการชาร์จจริง 20 เซสชัน (ผิดพลาดเฉลี่ย ~6%)
           </p>
         </div>
       </div>
 
       {/* Tab Switcher */}
-      <div className="px-4 mb-5">
+      <div className="px-4 mb-4">
         <div className="flex bg-navy-700 rounded-2xl p-1 gap-1">
           <button
             onClick={() => setTab("percent-to-time")}
@@ -175,6 +238,70 @@ export default function Calculator() {
             }`}
           >
             ⏱ เวลา → %
+          </button>
+        </div>
+      </div>
+
+      {/* Scenario controls */}
+      <div className="px-4 mb-4">
+        <div className="bg-navy-800 rounded-2xl p-4 border border-white/5 space-y-3">
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <label className="font-sarabun text-xs text-slate-400 mb-1 block">
+                🌡 อุณหภูมิภายนอก (°C)
+              </label>
+              <div className="flex items-center bg-navy-700 border border-white/10 rounded-xl px-3 py-2.5 gap-1">
+                <input
+                  type="number"
+                  step={0.5}
+                  value={ambientC}
+                  onChange={(e) => setAmbientC(e.target.value)}
+                  className="bg-transparent flex-1 font-oxanium text-lg text-white outline-none w-full"
+                />
+                <span className="font-sarabun text-slate-400 text-xs">°C</span>
+              </div>
+            </div>
+            <button
+              onClick={fetchCurrentTemp}
+              disabled={geoStatus === "loading"}
+              className="bg-cyan-400/15 hover:bg-cyan-400/25 disabled:opacity-50 border border-cyan-400/30 text-cyan-300 font-sarabun text-xs rounded-xl px-3 py-3 transition-colors whitespace-nowrap"
+            >
+              {geoStatus === "loading" ? "กำลังดึง..." : "ใช้อุณหภูมิตอนนี้"}
+            </button>
+          </div>
+          {geoMsg && (
+            <p
+              className={`font-sarabun text-[11px] ${
+                geoStatus === "error" ? "text-amber-400/80" : "text-green-400/80"
+              }`}
+            >
+              {geoMsg}
+            </p>
+          )}
+
+          <button
+            role="switch"
+            aria-checked={shared}
+            onClick={() => setShared((v) => !v)}
+            className="flex items-center justify-between w-full gap-3 text-left"
+          >
+            <span className="font-sarabun text-xs text-slate-300 flex-1">
+              🔌 มีรถอื่นแชร์ตู้เดียวกัน
+              <span className="block text-slate-500 text-[11px]">
+                กำลังถูกหารไปครึ่งตู้ (~58 kW)
+              </span>
+            </span>
+            <span
+              className={`relative inline-block w-11 h-6 rounded-full transition-colors shrink-0 ${
+                shared ? "bg-cyan-400/80" : "bg-navy-600"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+                  shared ? "translate-x-5" : ""
+                }`}
+              />
+            </span>
           </button>
         </div>
       </div>
@@ -228,7 +355,7 @@ export default function Calculator() {
 
             {currentPct !== "" && (
               <div className="flex justify-center">
-                <SpeedBadge percent={Number(currentPct)} />
+                <SpeedBadge percent={Number(currentPct)} scenario={scenario} />
               </div>
             )}
 
@@ -247,8 +374,12 @@ export default function Calculator() {
                 <p className="font-oxanium text-3xl font-black text-white">
                   {r1.formatted}
                 </p>
+                <p className="font-sarabun text-xs text-slate-400 mt-1.5">
+                  ช่วงประมาณ {r1.range}
+                </p>
                 <p className="font-sarabun text-xs text-slate-500 mt-1">
-                  จาก {currentPct}% → {targetPct}%
+                  จาก {currentPct}% → {targetPct}% ({r1.kwh.toFixed(1)} kWh)
+                  {shared && " · โหมดแชร์ตู้"}
                 </p>
               </div>
             ) : (
@@ -318,7 +449,7 @@ export default function Calculator() {
 
             {startPct !== "" && (
               <div className="flex justify-center">
-                <SpeedBadge percent={Number(startPct)} />
+                <SpeedBadge percent={Number(startPct)} scenario={scenario} />
               </div>
             )}
 
@@ -339,6 +470,7 @@ export default function Calculator() {
                 </p>
                 <p className="font-sarabun text-xs text-slate-500 mt-1">
                   เพิ่มขึ้น +{r2.added.toFixed(1)}% จาก {startPct}%
+                  {shared && " · โหมดแชร์ตู้"}
                 </p>
               </div>
             )}
@@ -347,13 +479,16 @@ export default function Calculator() {
 
         {/* Charging Chart */}
         <div className="bg-navy-800 rounded-3xl p-5 border border-white/5">
-          <ChargingChart currentPercent={chartPercent} />
+          <ChargingChart data={chartData} currentPercent={chartPercent} />
         </div>
 
         {/* Footer */}
-        <div className="pb-8 text-center">
+        <div className="pb-8 text-center space-y-1">
           <p className="font-sarabun text-xs text-slate-600">
-            ข้อมูลอ้างอิงจากการชาร์จจริง • ความแม่นยำขึ้นอยู่กับสภาพแวดล้อม
+            โมเดลจาก telemetry จริง 20 เซสชัน ตู้ ≥120kW · คำนึงถึงอุณหภูมิแบตที่สูงขึ้นระหว่างชาร์จ
+          </p>
+          <p className="font-sarabun text-[11px] text-slate-700">
+            สมมติฐาน: อุณหภูมิแบตตอนเสียบ ≈ อุณหภูมิภายนอก +3°C · 120kW/180kW ให้ผลเท่ากัน (รถจำกัดที่ ~88 kW)
           </p>
         </div>
       </div>

@@ -1,71 +1,169 @@
-// BYD Dolphin Extended — ความเร็วชาร์จเฉลี่ย (kW) ต่อ %
-export const chargingSpeed: Record<number, number> = {
-   0: 87.00,  1: 87.70,  2: 87.60,  3: 87.80,  4: 87.60,  5: 87.70,
-   6: 87.80,  7: 87.70,  8: 87.60,  9: 87.80, 10: 87.60, 11: 87.80,
-  12: 87.60, 13: 87.80, 14: 87.60, 15: 87.80, 16: 87.80, 17: 87.60,
-  18: 87.80, 19: 87.80, 20: 88.00, 21: 88.00, 22: 88.00, 23: 88.00,
-  24: 87.90, 25: 87.90, 26: 87.80, 27: 87.70, 28: 87.60, 29: 87.50,
-  30: 87.30, 31: 87.20, 32: 87.20, 33: 87.20, 34: 87.20, 35: 87.10,
-  36: 87.10, 37: 87.10, 38: 87.10, 39: 87.10, 40: 87.10, 41: 87.00,
-  42: 87.00, 43: 86.90, 44: 86.90, 45: 86.70, 46: 86.40, 47: 84.80,
-  48: 82.60, 49: 79.90, 50: 76.80, 51: 73.70, 52: 71.40, 53: 69.40,
-  54: 67.60, 55: 66.00, 56: 64.80, 57: 63.60, 58: 62.70, 59: 61.90,
-  60: 61.20, 61: 60.50, 62: 59.90, 63: 59.20, 64: 58.40, 65: 57.40,
-  66: 56.40, 67: 55.40, 68: 54.30, 69: 53.10, 70: 51.80, 71: 50.80,
-  72: 49.80, 73: 48.80, 74: 47.90, 75: 46.80, 76: 45.80, 77: 44.70,
-  78: 43.00, 79: 39.50, 80: 35.70, 81: 34.40, 82: 33.40, 83: 32.40,
-  84: 31.40, 85: 30.60, 86: 29.80, 87: 29.10, 88: 28.40, 89: 27.70,
-  90: 27.00, 91: 26.20, 92: 25.40, 93: 24.50, 94: 23.50, 95: 22.60,
-  96: 20.00, 97: 16.50, 98: 16.50, 99: 11.40, 100: 8.80,
-};
+// BYD Dolphin Extended — charging-time model derived from real DC telemetry
+// (>=120 kW-class cabinets). Constants come from scripts/build-charging-data.mjs.
+//
+// Key insight from the data: power is a step function of SOC *and* battery
+// temperature, and the pack heats while charging (~HEAT_RATE_C_PER_KWH).
+// That heat is why speed at 65% differs between a 10% start and a 55% start,
+// so predictions simulate the temperature path instead of using one static curve.
+import {
+  POWER_CURVES,
+  HEAT_RATE_C_PER_KWH,
+  KWH_PER_PERCENT,
+  AMBIENT_TO_BATT_OFFSET_C,
+  SHARED_CAP_KW,
+  TIME_CALIBRATION,
+} from "./chargingData.generated";
 
-// BYD Dolphin Extended battery capacity (usable)
-export const BATTERY_CAPACITY_KWH = 60.48;
+export const BATTERY_CAPACITY_KWH = KWH_PER_PERCENT * 100;
+export { SHARED_CAP_KW };
 
-// kWh per 1%
-const KWH_PER_PERCENT = BATTERY_CAPACITY_KWH / 100;
+const SIM_STEP = 0.2; // % SOC per simulation step
 
-/**
- * คำนวณเวลาชาร์จจาก % เริ่มต้น ถึง % เป้าหมาย
- * @returns เวลาในหน่วยนาที
- */
-export function calcTimeFromPercent(
+type Band = keyof typeof POWER_CURVES;
+
+export interface ChargeScenario {
+  /** ambient (outside) temperature in °C; used to estimate battery temp at plug-in */
+  ambientC?: number;
+  /** explicit battery temperature at plug-in °C (overrides ambientC estimate) */
+  battTempC?: number;
+  /** another car is sharing the same cabinet */
+  shared?: boolean;
+}
+
+export interface TimeEstimate {
+  minutes: number;
+  min: number;
+  max: number;
+  kwh: number;
+  endBattTempC: number;
+}
+
+export interface TracePoint {
+  percent: number;
+  kw: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/** estimated battery temperature when plugging in */
+function startTemp(scenario: ChargeScenario): number {
+  if (scenario.battTempC != null) return clamp(scenario.battTempC, 20, 50);
+  return clamp((scenario.ambientC ?? 33) + AMBIENT_TO_BATT_OFFSET_C, 26, 44);
+}
+
+function bandFor(tempC: number): Band {
+  return tempC < 41 ? "cool" : tempC < 45 ? "warm" : "hot";
+}
+
+/** instantaneous kW at an SOC for the given battery temp (and cabinet sharing) */
+function powerAt(soc: number, battTempC: number, shared: boolean): number {
+  const idx = clamp(Math.floor(soc), 0, 100);
+  let kw = POWER_CURVES[bandFor(battTempC)][idx];
+  if (shared) kw = Math.min(kw, SHARED_CAP_KW);
+  return kw;
+}
+
+interface SimResult {
+  minutes: number;
+  kwh: number;
+  endBattTempC: number;
+  trace: TracePoint[];
+}
+
+function simulate(
   from: number,
-  to: number = 100
-): number {
-  const start = Math.floor(Math.max(0, Math.min(from, 99)));
-  const end = Math.floor(Math.max(start, Math.min(to, 100)));
-  let totalMinutes = 0;
-  for (let p = start; p < end; p++) {
-    const speed = chargingSpeed[p] ?? 50;
-    totalMinutes += (KWH_PER_PERCENT / speed) * 60;
+  to: number,
+  tStart: number,
+  heatRate: number,
+  shared: boolean
+): SimResult {
+  let minutes = 0;
+  let kwh = 0;
+  const trace: TracePoint[] = [];
+  for (let p = from; p < to - 1e-9; p += SIM_STEP) {
+    const stepPct = Math.min(SIM_STEP, to - p);
+    const kw = powerAt(p, tStart + heatRate * kwh, shared);
+    minutes += ((KWH_PER_PERCENT * stepPct) / kw) * 60;
+    kwh += (KWH_PER_PERCENT * stepPct);
+
+    const nextMark = Math.floor(p / 1) !== Math.floor((p + stepPct) / 1);
+    if (nextMark || p === from) {
+      trace.push({ percent: Math.min(100, Math.round(p + stepPct)), kw });
+    }
   }
-  return totalMinutes;
+  return { minutes: minutes * TIME_CALIBRATION, kwh, endBattTempC: tStart + heatRate * kwh, trace };
 }
 
 /**
- * คำนวณ % ที่จะได้หลังจากชาร์จ X นาที
+ * เวลาชาร์จจาก % เริ่มต้น ถึง % เป้าหมาย พร้อมช่วงคาดการณ์ (min–max)
+ * จากความแปรปรวนของอัตราความร้อนสะสมในเซสชันจริง
+ */
+export function calcTimeFromPercent(
+  from: number,
+  to: number = 100,
+  scenario: ChargeScenario = {}
+): TimeEstimate {
+  const f = clamp(from, 0, 99.99);
+  const t = clamp(to, f, 100);
+  const tStart = startTemp(scenario);
+  const shared = !!scenario.shared;
+
+  const slow = simulate(f, t, tStart, HEAT_RATE_C_PER_KWH.p75, shared); // heats fast -> longer
+  const mid = simulate(f, t, tStart, HEAT_RATE_C_PER_KWH.p50, shared);
+  const fast = simulate(f, t, tStart, HEAT_RATE_C_PER_KWH.p25, shared); // stays cool -> shorter
+
+  return {
+    minutes: mid.minutes,
+    min: fast.minutes,
+    max: slow.minutes,
+    kwh: mid.kwh,
+    endBattTempC: mid.endBattTempC,
+  };
+}
+
+/**
+ * % ที่จะได้รับหลังชาร์จ X นาที (ใช้พาธอุณหภูมิ median)
  */
 export function calcPercentFromTime(
   currentPercent: number,
-  minutes: number
+  minutes: number,
+  scenario: ChargeScenario = {}
 ): number {
-  let remaining = minutes;
-  let p = Math.floor(Math.max(0, Math.min(currentPercent, 99)));
+  const from = clamp(currentPercent, 0, 99.99);
+  const tStart = startTemp(scenario);
+  const heat = HEAT_RATE_C_PER_KWH.p50;
+  const shared = !!scenario.shared;
 
+  let remaining = minutes / TIME_CALIBRATION;
+  let kwh = 0;
+  let p = from;
   while (remaining > 0 && p < 100) {
-    const speed = chargingSpeed[p] ?? 50;
-    const timeForOne = (KWH_PER_PERCENT / speed) * 60;
-    if (remaining >= timeForOne) {
-      remaining -= timeForOne;
-      p++;
+    const kw = powerAt(p, tStart + heat * kwh, shared);
+    const timeForStep = ((KWH_PER_PERCENT * SIM_STEP) / kw) * 60;
+    if (remaining >= timeForStep && p + SIM_STEP <= 100) {
+      remaining -= timeForStep;
+      kwh += KWH_PER_PERCENT * SIM_STEP;
+      p = Math.min(100, p + SIM_STEP);
     } else {
-      p += remaining / timeForOne;
+      p += SIM_STEP * (remaining / timeForStep);
       remaining = 0;
     }
   }
+  return clamp(Math.round(p * 10) / 10, from, 100);
+}
 
-  return Math.min(Math.round(p * 10) / 10, 100);
+/** กำลังไฟ ณ % ปัจจุบัน สำหรับกรณีเสียบใหม่ที่อุณหภูมิตาม scenario */
+export function speedAt(percent: number, scenario: ChargeScenario = {}): number {
+  return powerAt(clamp(percent, 0, 100), startTemp(scenario), !!scenario.shared);
+}
+
+/** trajectory kW ตลอดเส้นทาง 0→100% ตาม scenario (สำหรับกราฟ) */
+export function buildChartTrace(scenario: ChargeScenario = {}): TracePoint[] {
+  const { trace } = simulate(0, 100, startTemp(scenario), HEAT_RATE_C_PER_KWH.p50, !!scenario.shared);
+  // ensure both endpoints exist exactly once at clean integers
+  const out = new Map<number, TracePoint>();
+  for (const pt of trace) out.set(pt.percent, pt);
+  return Array.from({ length: 101 }, (_, i) => ({ percent: i, kw: out.get(i)?.kw ?? powerAt(i, startTemp(scenario), !!scenario.shared) }));
 }
 
 /** แปลงนาทีเป็น ชม. นาที */
@@ -76,9 +174,3 @@ export function formatMinutes(mins: number): string {
   if (m === 0) return `${h} ชั่วโมง`;
   return `${h} ชั่วโมง ${m} นาที`;
 }
-
-/** ข้อมูลสำหรับกราฟ */
-export const chartData = Object.entries(chargingSpeed).map(([pct, kw]) => ({
-  percent: Number(pct),
-  kw: kw,
-}));
