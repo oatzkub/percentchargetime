@@ -174,3 +174,140 @@ export function formatMinutes(mins: number): string {
   if (m === 0) return `${h} ชั่วโมง`;
   return `${h} ชั่วโมง ${m} นาที`;
 }
+
+// ---------------------------------------------------------------------------
+// Trip planning (long-distance, start from full battery)
+// Defaults derived from the owner's real trip telemetry (Electro Trips):
+// highway median consumption 3.77 km/% at 86 km/h moving average.
+// ---------------------------------------------------------------------------
+
+export const TRIP_DEFAULTS = {
+  kmPerPct: 3.77,
+  cruiseKmh: 86,
+  stopOverheadMin: 3, // exit, plug-in, pay, re-enter
+  arriveBufferPct: 6, // arrive with at least this much left
+};
+
+export interface TripStop {
+  order: number;
+  /** cumulative km where the stop happens */
+  atKm: number;
+  /** driving minutes accumulated before this stop */
+  afterDriveMin: number;
+  fromPct: number;
+  toPct: number;
+  chargeMin: number;
+}
+
+export interface TripPlan {
+  feasible: boolean;
+  distanceKm: number;
+  stops: TripStop[];
+  driveMin: number;
+  chargeMin: number;
+  overheadMin: number;
+  totalMin: number;
+  arrivalPct: number;
+  strategy: string;
+}
+
+export interface TripOptions extends ChargeScenario {
+  kmPerPct?: number;
+  cruiseKmh?: number;
+}
+
+function chargeMinutes(fromPct: number, toPct: number, scenario: ChargeScenario): number {
+  const tStart = startTemp(scenario);
+  return simulate(fromPct, toPct, tStart, HEAT_RATE_C_PER_KWH.p50, !!scenario.shared).minutes;
+}
+
+function replayPolicy(
+  distanceKm: number,
+  floor: number,
+  ceil: number,
+  opts: Required<Pick<TripOptions, "kmPerPct" | "cruiseKmh">> & ChargeScenario
+): TripPlan | null {
+  const { kmPerPct, cruiseKmh } = opts;
+  let soc = 100;
+  let posKm = 0;
+  let driveMin = 0;
+  let chargeMinTotal = 0;
+  const stops: TripStop[] = [];
+
+  while (true) {
+    const maxDriveKm = (soc - TRIP_DEFAULTS.arriveBufferPct) * kmPerPct;
+    if (posKm + maxDriveKm >= distanceKm) {
+      // final leg straight to destination
+      const legKm = distanceKm - posKm;
+      driveMin += legKm / cruiseKmh * 60;
+      posKm = distanceKm;
+      soc -= legKm / kmPerPct;
+      break;
+    }
+    // drive this leg; stop early if the destination falls inside it
+    const legStartSoc = soc;
+    const legKm = (soc - floor) * kmPerPct;
+    if (legKm >= distanceKm - posKm) {
+      const drivenKm = distanceKm - posKm;
+      driveMin += drivenKm / cruiseKmh * 60;
+      posKm = distanceKm;
+      soc = legStartSoc - drivenKm / kmPerPct;
+      break;
+    }
+    driveMin += legKm / cruiseKmh * 60;
+    posKm += legKm;
+
+    const cmin = chargeMinutes(floor, ceil, opts);
+    stops.push({
+      order: stops.length + 1,
+      atKm: Math.round(posKm),
+      afterDriveMin: driveMin,
+      fromPct: floor,
+      toPct: ceil,
+      chargeMin: cmin,
+    });
+    chargeMinTotal += cmin + TRIP_DEFAULTS.stopOverheadMin;
+    soc = ceil;
+    if (stops.length > 8) return null;
+  }
+  const overheadMin = stops.length * TRIP_DEFAULTS.stopOverheadMin;
+  return {
+    feasible: true,
+    distanceKm,
+    stops,
+    driveMin,
+    chargeMin: chargeMinTotal - overheadMin,
+    overheadMin,
+    totalMin: driveMin + chargeMinTotal,
+    arrivalPct: Math.max(0, Math.min(100, soc)),
+    strategy: "",
+  };
+}
+
+/** วางแผนเดินทางไกลจากแบตเต็ม: เลือกนโยบายจอดชาร์จที่ทำให้เวลารวมน้อยสุด */
+export function planTrip(distanceKm: number, opts: TripOptions = {}): TripPlan | null {
+  if (!Number.isFinite(distanceKm) || distanceKm <= 0 || distanceKm > 3000) return null;
+  const merged = {
+    kmPerPct: opts.kmPerPct ?? TRIP_DEFAULTS.kmPerPct,
+    cruiseKmh: opts.cruiseKmh ?? TRIP_DEFAULTS.cruiseKmh,
+    ambientC: opts.ambientC,
+    battTempC: opts.battTempC,
+    shared: opts.shared,
+  };
+
+  let best: TripPlan | null = null;
+  for (let f = 5; f <= 55; f += 2.5) {
+    for (let c = f + 10; c <= 100; c += 5) {
+      const r = replayPolicy(distanceKm, f, c, merged);
+      if (r && (!best || r.totalMin < best.totalMin)) best = r;
+    }
+  }
+  if (!best) return null;
+
+  const strategy = best.stops.length === 0
+    ? "ไม่ต้องจอดชาร์จ"
+    : `${Math.round(best.stops[0].fromPct)}→${Math.ceil(best.stops[0].toPct)}% ×${best.stops.length}`;
+
+  return { ...best, strategy };
+}
+

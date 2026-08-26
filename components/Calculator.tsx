@@ -8,12 +8,14 @@ import {
   formatMinutes,
   speedAt,
   buildChartTrace,
+  planTrip,
+  TRIP_DEFAULTS,
   type ChargeScenario,
 } from "@/lib/chargingData";
 
 const ChargingChart = dynamic(() => import("./ChargingChart"), { ssr: false });
 
-type Tab = "percent-to-time" | "time-to-percent";
+type Tab = "percent-to-time" | "time-to-percent" | "trip";
 type GeoStatus = "idle" | "loading" | "ok" | "error";
 
 function BatteryIcon({ percent }: { percent: number }) {
@@ -89,6 +91,11 @@ export default function Calculator() {
   const [startPct, setStartPct] = useState<string>("");
   const [hours, setHours] = useState<string>("");
   const [minutes, setMinutes] = useState<string>("");
+
+  // Tab 3: trip
+  const [distanceKm, setDistanceKm] = useState<string>("");
+  const [cruiseKmh, setCruiseKmh] = useState<string>(String(TRIP_DEFAULTS.cruiseKmh));
+  const [kmPerPct, setKmPerPct] = useState<string>(String(TRIP_DEFAULTS.kmPerPct));
 
   // Scenario
   const [ambientC, setAmbientC] = useState<string>("33");
@@ -173,6 +180,29 @@ export default function Calculator() {
 
   const r1 = result1();
   const r2 = result2();
+
+  // Trip planning
+  const tripOpts = useMemo(
+    () => ({
+      ambientC: numOr(ambientC, 33),
+      shared,
+      cruiseKmh: numOr(cruiseKmh, TRIP_DEFAULTS.cruiseKmh),
+      kmPerPct: numOr(kmPerPct, TRIP_DEFAULTS.kmPerPct),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ambientC, shared, cruiseKmh, kmPerPct]
+  );
+  const trip = useMemo(() => {
+    const d = Number(distanceKm);
+    if (distanceKm === "" || isNaN(d) || d <= 0) return null;
+    return planTrip(d, tripOpts);
+  }, [distanceKm, tripOpts]);
+  const presets = useMemo(
+    () =>
+      [300, 400, 500, 600, 700, 800, 900, 1000].map((d) => ({ d, p: planTrip(d, tripOpts) })),
+    [tripOpts]
+  );
+
   const chartData = useMemo(() => buildChartTrace(scenario), [scenario]);
   const chartPercent =
     tab === "percent-to-time"
@@ -221,23 +251,33 @@ export default function Calculator() {
         <div className="flex bg-navy-700 rounded-2xl p-1 gap-1">
           <button
             onClick={() => setTab("percent-to-time")}
-            className={`flex-1 py-2.5 rounded-xl font-sarabun text-sm font-semibold transition-all duration-200 ${
+            className={`flex-1 py-2.5 rounded-xl font-sarabun text-xs font-semibold transition-all duration-200 ${
               tab === "percent-to-time"
                 ? "bg-cyan-400/20 text-cyan-300 border border-cyan-400/30"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            % → ⏱ เวลา
+            % → ⏱
           </button>
           <button
             onClick={() => setTab("time-to-percent")}
-            className={`flex-1 py-2.5 rounded-xl font-sarabun text-sm font-semibold transition-all duration-200 ${
+            className={`flex-1 py-2.5 rounded-xl font-sarabun text-xs font-semibold transition-all duration-200 ${
               tab === "time-to-percent"
                 ? "bg-green-400/20 text-green-300 border border-green-400/30"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            ⏱ เวลา → %
+            ⏱ → %
+          </button>
+          <button
+            onClick={() => setTab("trip")}
+            className={`flex-1 py-2.5 rounded-xl font-sarabun text-xs font-semibold transition-all duration-200 ${
+              tab === "trip"
+                ? "bg-violet-400/20 text-violet-300 border border-violet-400/30"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            🛣 วางแผนทริป
           </button>
         </div>
       </div>
@@ -389,6 +429,155 @@ export default function Calculator() {
                 </p>
               )
             )}
+          </div>
+        ) : tab === "trip" ? (
+          <div className="space-y-4">
+            <div className="bg-navy-800 rounded-3xl p-5 border border-white/5 space-y-4">
+              <div>
+                <label className="font-sarabun text-xs text-slate-400 mb-1 block">
+                  ระยะทางทั้งหมด (กม.) — เริ่มจากแบต 100%
+                </label>
+                <div className="flex items-center bg-navy-700 border border-white/10 rounded-xl px-4 py-3 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={2000}
+                    value={distanceKm}
+                    onChange={(e) => setDistanceKm(e.target.value)}
+                    placeholder="เช่น 500"
+                    className="bg-transparent flex-1 font-oxanium text-xl text-white placeholder-slate-600 outline-none w-full"
+                  />
+                  <span className="font-sarabun text-slate-400 text-sm">กม.</span>
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <label className="font-sarabun text-[11px] text-slate-500 mb-1 block">
+                    ความเร็วเฉลี่ย (กม./ชม.)
+                  </label>
+                  <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-3 py-2.5 gap-1">
+                    <input
+                      type="number"
+                      min={40}
+                      max={140}
+                      value={cruiseKmh}
+                      onChange={(e) => setCruiseKmh(e.target.value)}
+                      className="bg-transparent flex-1 font-oxanium text-sm text-white outline-none w-full"
+                    />
+                  </div>
+                </div>
+                <div className="flex-1">
+                  <label className="font-sarabun text-[11px] text-slate-500 mb-1 block">
+                    ประหยัดหวา (กม./%)
+                  </label>
+                  <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-3 py-2.5 gap-1">
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={1}
+                      max={8}
+                      value={kmPerPct}
+                      onChange={(e) => setKmPerPct(e.target.value)}
+                      className="bg-transparent flex-1 font-oxanium text-sm text-white outline-none w-full"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {trip && trip.feasible ? (
+                <div
+                  className="rounded-2xl p-4 border space-y-3"
+                  style={{
+                    background: "linear-gradient(135deg,#a78bfa11,#00d4ff08)",
+                    borderColor: "#a78bfa33",
+                  }}
+                >
+                  <div className="text-center">
+                    <p className="font-sarabun text-slate-400 text-xs mb-1">
+                      เวลาเดินทางรวม (ขับ + ชาร์จ)
+                    </p>
+                    <p className="font-oxanium text-3xl font-black text-white">
+                      {formatMinutes(trip.totalMin)}
+                    </p>
+                    <p className="font-sarabun text-xs text-slate-500 mt-1">
+                      ขับ {formatMinutes(trip.driveMin)} · จอดชาร์จ{" "}
+                      {trip.stops.length === 0 ? "0" : formatMinutes(trip.chargeMin + trip.overheadMin)} ·
+                      {" "}ถึงพร้อม {trip.arrivalPct.toFixed(0)}%
+                    </p>
+                  </div>
+
+                  {trip.stops.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {trip.stops.map((s) => (
+                        <div
+                          key={s.order}
+                          className="flex items-center gap-3 bg-navy-800/70 rounded-xl px-3 py-2.5 border border-white/5"
+                        >
+                          <span className="font-oxanium text-violet-300 font-bold text-lg w-6 text-center shrink-0">
+                            {s.order}
+                          </span>
+                          <div className="flex-1 font-sarabun text-xs text-slate-300 leading-relaxed">
+                            <span className="text-white font-semibold">
+                              กม.ที่ ~{s.atKm}
+                            </span>{" "}
+                            (ขับมาแล้ว {formatMinutes(s.afterDriveMin)})
+                            <br />
+                            <span className="text-cyan-300">
+                              ชาร์จ {Math.round(s.fromPct)}% → {Math.round(s.toPct)}%
+                            </span>{" "}
+                            ≈ {formatMinutes(s.chargeMin)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <p className="font-sarabun text-[11px] text-slate-500 text-center">
+                    กลยุทธ์: {trip.strategy} · สมมติตู้อยู่บนเส้นทาง + overhead 3 นาที/จอด
+                  </p>
+                </div>
+              ) : distanceKm !== "" ? (
+                <p className="text-center font-sarabun text-red-400 text-sm">
+                  ไม่สามารถวางแผนได้ด้วยพารามิเตอร์นี้ (ระยะไกล/กินหวาเกิน)
+                </p>
+              ) : null}
+
+              {/* Preset strategy table 300-1000 km */}
+              <div className="pt-1">
+                <p className="font-sarabun text-xs text-slate-400 mb-2">
+                  กลยุทธ์แนะนำ 300–1,000 กม. (ตามเงื่อนไขปัจจุบัน)
+                </p>
+                <div className="rounded-xl border border-white/5 overflow-hidden">
+                  {presets.map(({ d, p }, i) => {
+                    const entered = Number(distanceKm);
+                    const active =
+                      distanceKm !== "" && !isNaN(entered) && p &&
+                      Math.abs(d - entered) <= 50;
+                    return (
+                      <button
+                        key={d}
+                        onClick={() => setDistanceKm(String(d))}
+                        className={`w-full flex items-center justify-between px-3 py-2 font-sarabun text-xs transition-colors ${
+                          i % 2 ? "bg-navy-800" : "bg-navy-800/60"
+                        } ${active ? "!bg-violet-400/15" : "hover:bg-navy-700/70"}`}
+                      >
+                        <span className={`font-oxanium ${active ? "text-violet-300" : "text-slate-300"}`}>
+                          {d} กม.
+                        </span>
+                        <span className="text-cyan-300">{p ? p.strategy : "—"}</span>
+                        <span className="text-slate-400">
+                          {p ? formatMinutes(p.totalMin) : "—"}
+                          {p && p.stops.length > 0 && (
+                            <span className="text-slate-600"> ({p.stops.length} จอด)</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="bg-navy-800 rounded-3xl p-5 border border-white/5 space-y-5">
