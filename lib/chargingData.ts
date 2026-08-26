@@ -264,6 +264,36 @@ export interface TripOptions extends ChargeScenario {
   arriveBufferPct?: number;
 }
 
+// --- speed <-> efficiency coupling -----------------------------------------
+// Least-squares fit over 36 real trips:  kWh/100km ≈ 14.95 + 2.7487e-4 · v²
+// (rolling losses flat, aero ∝ v²; R²≈0.31 per-trip noise, anchored so that
+// E(86 km/h) matches the measured highway median of 17.06 kWh/100km exactly)
+const SPEED_EFF_ALPHA = 14.947;
+const SPEED_EFF_BETA = 2.748718e-4;
+const SPEED_EFF_ANCHOR_V = 86;
+const SPEED_EFF_ANCHOR_E =
+  SPEED_EFF_ALPHA + SPEED_EFF_BETA * SPEED_EFF_ANCHOR_V * SPEED_EFF_ANCHOR_V;
+
+/** shape factor of consumption vs speed, normalised to 1.0 at 86 km/h */
+function effShape(vKmh: number): number {
+  return (
+    (SPEED_EFF_ALPHA + SPEED_EFF_BETA * vKmh * vKmh) / SPEED_EFF_ANCHOR_E
+  );
+}
+
+/**
+ * ปรับประหยัดหวา (km/%) เมื่อเปลี่ยนความเร็วครุยส์ — ยืด/หุบตามเส้นโค้งจริงจาก trips
+ * @param eAtFromV ค่าประหยัดหวาที่ผู้ใช้ยืนยันไว้ที่ความเร็ว fromV
+ */
+export function scaleEfficiencyForSpeed(
+  eAtFromV: number,
+  fromV: number,
+  toV: number
+): number {
+  const s = effShape(toV) / effShape(fromV);
+  return clamp(eAtFromV / s, 1.5, 8);
+}
+
 function chargeMinutes(
   fromPct: number,
   toPct: number,

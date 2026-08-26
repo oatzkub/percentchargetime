@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import dynamic from "next/dynamic";
 import {
   calcTimeFromPercent,
@@ -9,6 +9,7 @@ import {
   speedAt,
   buildChartTrace,
   planTrip,
+  scaleEfficiencyForSpeed,
   TRIP_DEFAULTS,
   type ChargeScenario,
   type TripPlan,
@@ -131,6 +132,88 @@ function TripTimeline({ plan }: { plan: TripPlan }) {
   );
 }
 
+function TripField({
+  label,
+  unit,
+  value,
+  onChange,
+  step,
+  min,
+  max,
+}: {
+  label: string;
+  unit: string;
+  value: string;
+  onChange: (v: string) => void;
+  step?: string;
+  min?: number;
+  max?: number;
+}) {
+  return (
+    <label className="block min-w-0 cursor-text">
+      <span className="block font-sarabun text-[10px] leading-tight text-slate-500 mb-1 truncate">
+        {label}
+      </span>
+      <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-1.5 py-2 gap-0.5 focus-within:border-cyan-400/50 transition-colors">
+        <input
+          aria-label={label}
+          type="number"
+          inputMode="decimal"
+          step={step}
+          min={min}
+          max={max}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full min-w-0 bg-transparent text-center font-oxanium text-base text-white outline-none"
+        />
+        <span className="font-sarabun text-[9px] text-slate-500 whitespace-nowrap shrink-0">
+          {unit}
+        </span>
+      </div>
+    </label>
+  );
+}
+
+function EfficiencyBar({ effKmPerPct, cruise }: { effKmPerPct: number; cruise: number }) {
+  const fullRange = effKmPerPct * 100;
+  const kwh100 = 64.32 / effKmPerPct;
+  const hoursFull = fullRange / cruise;
+
+  // brief highlight whenever the numbers move (auto-adjust or manual edit)
+  const prevRef = useRef(fullRange.toFixed(2));
+  const [flash, setFlash] = useState(false);
+  useEffect(() => {
+    const cur = fullRange.toFixed(2);
+    if (cur !== prevRef.current) {
+      prevRef.current = cur;
+      setFlash(true);
+      const id = setTimeout(() => setFlash(false), 700);
+      return () => clearTimeout(id);
+    }
+  }, [fullRange]);
+
+  return (
+    <div
+      className={`flex items-center justify-between rounded-xl px-3 py-2 border transition-all duration-500 ${
+        flash
+          ? "border-cyan-400/50 bg-cyan-400/10"
+          : "border-white/5 bg-navy-900/60"
+      }`}
+    >
+      <span className="font-sarabun text-[11px] text-slate-400">
+        เต็มแบตวิ่งได้{" "}
+        <b className="text-cyan-300 font-oxanium">{fullRange.toFixed(0)} กม.</b>
+      </span>
+      <span className="font-sarabun text-[11px] text-slate-500">
+        {kwh100.toFixed(1)} kWh/100กม.
+      </span>
+      <span className="font-sarabun text-[11px] text-slate-500">
+        ~{hoursFull.toFixed(1)} ชม./เต็ม
+      </span>
+    </div>
+  );
+}
+
 export default function Calculator() {
   const [tab, setTab] = useState<Tab>("percent-to-time");
 
@@ -148,6 +231,9 @@ export default function Calculator() {
   const [cruiseKmh, setCruiseKmh] = useState<string>(String(TRIP_DEFAULTS.cruiseKmh));
   const [kmPerPct, setKmPerPct] = useState<string>(String(TRIP_DEFAULTS.kmPerPct));
   const [arriveBuffer, setArriveBuffer] = useState<string>(String(TRIP_DEFAULTS.arriveBufferPct));
+  const [autoEff, setAutoEff] = useState<boolean>(true);
+  // user-confirmed calibration point: "my car does `e` km/% at `v` km/h"
+  const effPivotRef = useRef({ v: TRIP_DEFAULTS.cruiseKmh, e: TRIP_DEFAULTS.kmPerPct });
 
   // Scenario
   const [ambientC, setAmbientC] = useState<string>("33");
@@ -635,60 +721,106 @@ export default function Calculator() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="font-sarabun text-[11px] text-slate-500 mb-1 block">
-                    ความเร็วเฉลี่ย
-                  </label>
-                  <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-2.5 py-2.5 gap-1">
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min={40}
-                      max={140}
-                      value={cruiseKmh}
-                      onChange={(e) => setCruiseKmh(e.target.value)}
-                      className="bg-transparent flex-1 font-oxanium text-sm text-white outline-none w-full min-w-0"
-                    />
-                    <span className="font-sarabun text-[10px] text-slate-500">กม./ชม.</span>
-                  </div>
-                </div>
-                <div>
-                  <label className="font-sarabun text-[11px] text-slate-500 mb-1 block">
-                    ประหยัดหวา
-                  </label>
-                  <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-2.5 py-2.5 gap-1">
-                    <input
-                      type="number"
-                      step={0.05}
-                      inputMode="decimal"
-                      min={1}
-                      max={8}
-                      value={kmPerPct}
-                      onChange={(e) => setKmPerPct(e.target.value)}
-                      className="bg-transparent flex-1 font-oxanium text-sm text-white outline-none w-full min-w-0"
-                    />
-                    <span className="font-sarabun text-[10px] text-slate-500">กม./%</span>
-                  </div>
-                </div>
-                <div>
-                  <label className="font-sarabun text-[11px] text-slate-500 mb-1 block">
-                    ถึงปลายทางเหลือ
-                  </label>
-                  <div className="flex items-center bg-navy-700/60 border border-white/10 rounded-xl px-2.5 py-2.5 gap-1">
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      max={25}
-                      value={arriveBuffer}
-                      onChange={(e) => setArriveBuffer(e.target.value)}
-                      className="bg-transparent flex-1 font-oxanium text-sm text-white outline-none w-full min-w-0"
-                    />
-                    <span className="font-sarabun text-[10px] text-slate-500">%+</span>
-                  </div>
-                </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <TripField
+                  label="เร็วเฉลี่ย"
+                  unit="กม./ชม."
+                  value={cruiseKmh}
+                  onChange={(v) => {
+                    setCruiseKmh(v);
+                    const nv = Number(v);
+                    if (
+                      !autoEff || v === "" || isNaN(nv) ||
+                      nv < 40 || nv > 140 ||
+                      nv === effPivotRef.current.v
+                    ) return;
+                    // auto-adjust efficiency along the real speed curve
+                    const next = scaleEfficiencyForSpeed(
+                      effPivotRef.current.e,
+                      effPivotRef.current.v,
+                      nv
+                    );
+                    setKmPerPct(next.toFixed(2));
+                  }}
+                  min={40}
+                  max={140}
+                />
+                <TripField
+                  label="ประหยัดหวา"
+                  unit="กม./%"
+                  value={kmPerPct}
+                  onChange={(v) => {
+                    setKmPerPct(v);
+                    // manual edit re-anchors the calibration at current speed
+                    const nv = Number(v);
+                    const cv = Number(cruiseKmh);
+                    if (v === "" || isNaN(nv) || nv < 1.5 || nv > 8) return;
+                    if (isNaN(cv) || cv < 40 || cv > 140) return;
+                    effPivotRef.current = { v: cv, e: nv };
+                  }}
+                  step="0.05"
+                  min={1}
+                  max={8}
+                />
+                <TripField
+                  label="ถึงจุดหมายเหลือ"
+                  unit="%"
+                  value={arriveBuffer}
+                  onChange={setArriveBuffer}
+                  min={0}
+                  max={25}
+                />
               </div>
+
+              {/* auto-adjust toggle */}
+              <button
+                role="switch"
+                aria-checked={autoEff}
+                onClick={() => {
+                  const next = !autoEff;
+                  setAutoEff(next);
+                  if (next) {
+                    // turning it on re-applies the curve immediately
+                    const cv = numOr(cruiseKmh, TRIP_DEFAULTS.cruiseKmh);
+                    if (cv !== effPivotRef.current.v) {
+                      const adj = scaleEfficiencyForSpeed(
+                        effPivotRef.current.e,
+                        effPivotRef.current.v,
+                        cv
+                      );
+                      setKmPerPct(adj.toFixed(2));
+                    }
+                  }
+                }}
+                className="flex items-center justify-between w-full gap-2 -mt-0.5"
+              >
+                <span className="font-sarabun text-[10px] text-slate-500 text-left">
+                  ⚙️ ปรับกม./% ตามความเร็วอัตโนมัติ
+                  <span className="block text-slate-600">
+                    {autoEff
+                      ? "ยิ่งเร็วยิ่งกินหวา (จาก trips จริง)"
+                      : "ปิดอยู่ — แก้ค่าเองทั้งคู่"}
+                  </span>
+                </span>
+                <span
+                  className={`relative inline-block w-9 h-5 rounded-full transition-colors shrink-0 ${
+                    autoEff ? "bg-cyan-400/80" : "bg-navy-600"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                      autoEff ? "translate-x-4" : ""
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {/* derived: keeps speed & efficiency visually consistent */}
+              {(() => {
+                const eff = Math.min(8, Math.max(1.5, numOr(kmPerPct, TRIP_DEFAULTS.kmPerPct)));
+                const spd = Math.min(140, Math.max(40, numOr(cruiseKmh, TRIP_DEFAULTS.cruiseKmh)));
+                return <EfficiencyBar effKmPerPct={eff} cruise={spd} />;
+              })()}
 
               {trip && trip.feasible ? (
                 <div

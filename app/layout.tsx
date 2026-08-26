@@ -5,7 +5,6 @@ export const metadata: Metadata = {
   title: "BYD Dolphin Extended — คำนวณเวลาชาร์จ",
   description:
     "คำนวณเวลาชาร์จ DC Fast Charging สำหรับ BYD Dolphin Extended 60.48 kWh",
-  icons: { icon: "/favicon.ico" },
   openGraph: {
     title: "BYD Dolphin Extended Charging Calculator",
     description: "คำนวณเวลาชาร์จ DC Fast Charging",
