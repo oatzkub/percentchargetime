@@ -503,7 +503,7 @@ export default function Calculator() {
                     <p className="font-sarabun text-xs text-slate-500 mt-1">
                       ขับ {formatMinutes(trip.driveMin)} · จอดชาร์จ{" "}
                       {trip.stops.length === 0 ? "0" : formatMinutes(trip.chargeMin + trip.overheadMin)} ·
-                      {" "}ถึงพร้อม {trip.arrivalPct.toFixed(0)}%
+                      {" "}ถึงปลายทางเหลือ ~{trip.arrivalPct.toFixed(0)}%
                     </p>
                   </div>
 
@@ -566,8 +566,11 @@ export default function Calculator() {
                           {d} กม.
                         </span>
                         <span className="text-cyan-300">{p ? p.strategy : "—"}</span>
-                        <span className="text-slate-400">
+                        <span className={`text-slate-400 ${active ? "!text-violet-300" : ""}`}>
                           {p ? formatMinutes(p.totalMin) : "—"}
+                          {p && (
+                            <span className="text-slate-500"> · เหลือ ~{p.arrivalPct.toFixed(0)}%</span>
+                          )}
                           {p && p.stops.length > 0 && (
                             <span className="text-slate-600"> ({p.stops.length} จอด)</span>
                           )}
