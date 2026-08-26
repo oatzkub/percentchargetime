@@ -165,10 +165,13 @@ function bandCurve(map) {
     // need >=3 samples; ignore the sparse SOC=100 tail (near-zero current)
     return v && v.length >= 3 && i < 100 ? median(v) : null;
   });
-  // light median smoothing over +-1 SOC, but never invent values for empty cells
+  // smoothing: +-1 for well-sampled cells, +-2 for thin cells (kills single-cell
+  // zigzag like the 51-58% dip without flattening real macro steps)
   const sm = raw.map((v, i) => {
     if (v == null) return null;
-    const w = [raw[i - 1], v, raw[i + 1]].filter((x) => x != null);
+    const n = map.get(i)?.length ?? 0;
+    const w = (n >= 8 ? [raw[i - 1], v, raw[i + 1]] : [raw[i - 2], raw[i - 1], v, raw[i + 1], raw[i + 2]])
+      .filter((x) => x != null);
     return median(w);
   });
   // fill interior gaps linearly, edges by nearest value
